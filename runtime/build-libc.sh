@@ -14,6 +14,7 @@ test -f "$OUT/bin/source-linker64" || { echo "run build-linker.sh first" >&2; ex
 test -f "$OUT/lib/liba9vm-bootstrap.a" || { echo "run build-static.sh first" >&2; exit 1; }
 test -d "$DERIVED/bionic/libc/system_properties" || { echo "run build-static.sh first (derived)" >&2; exit 1; }
 
+python3 "$RT/patch-libc-exec.py"
 python3 "$RT/select-libc-sources.py" "$UP" > "$OUT/generated/libc-sources.txt"
 ANDROID_BUILD_TOP="$UP" python3 "$B/tools/genversion-scripts.py"
 tr -d '\r' < "$B/libc.arm64.map" > "$OUT/generated/libc.map"
@@ -49,6 +50,7 @@ while read -r path; do
             if [ -f "$DERIVED/bionic/libc/${path#bionic/libc/}" ]; then
                 input="$DERIVED/bionic/libc/${path#bionic/libc/}"
             else input="$B/${path#bionic/libc/}"; fi ;;
+        bionic/libc/bionic/exec.cpp) input="$DERIVED/bionic/libc/bionic/exec.cpp" ;;
         bionic/libc/bionic/grp_pwd.cpp) input="$UP/$path" ;;
         *) input="$UP/$path" ;;
     esac
@@ -98,12 +100,16 @@ objects="$objects $object"
 # list instead of silently dropping inputs.
 # ld.lld is a native Windows binary: paths inside the response file must be
 # Windows-resolvable. Relative paths are enough because the build runs in ROOT.
-# Windows 的 ld.lld 不认带盘符/空格的绝对路径，所以那边必须写成相对 $ROOT 的形式；
-# Linux/macOS 的 ld.lld 按 **cwd** 解析相对路径，而 cwd 是 $MODULE（不是 $ROOT），
-# 于是 "VerseBox-guest-runtime-a9/runtime/build/..." 这种路径全部找不到。
-# 判据：路径只在有 cygpath 的环境里做前缀剥离，其余平台一律写绝对路径。
+# ld.lld 按 **cwd** 解析相对路径，而 cwd 是 $MODULE（build.sh 会 cd 到模块目录），
+# 不是 $ROOT；按 $ROOT 剥离会得到 "guest-runtime-a9/runtime/..." 这种在 cwd 下不存在的路径。
+# 判据：能按 $PWD 剥离就写相对路径，否则用 cygpath -w 写 Windows 绝对路径。
 if command -v cygpath >/dev/null 2>&1; then
-    for object in $objects; do printf '%s\n' "${object#$ROOT/}"; done > "$OUT/obj/libc/objects.rsp"
+    for object in $objects; do
+        case "$object" in
+            "$PWD"/*) printf '%s\n' "${object#$PWD/}" ;;
+            *) cygpath -w "$object" ;;
+        esac
+    done > "$OUT/obj/libc/objects.rsp"
 else
     for object in $objects; do printf '%s\n' "$object"; done > "$OUT/obj/libc/objects.rsp"
 fi

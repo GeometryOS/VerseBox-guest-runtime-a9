@@ -1,0 +1,79 @@
+--- exec.cpp
++++ exec.cpp
+@@ -31,17 +31,60 @@
+ #include <sys/uio.h>
+ 
+ #include <errno.h>
++#include <fcntl.h>
+ #include <limits.h>
+ #include <paths.h>
+ #include <stdarg.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <sys/syscall.h>
+ #include <unistd.h>
+ 
+ #include "private/FdPath.h"
+ 
+ extern "C" char** environ;
++
++// Project A9: the Redroid 9 image has no runnable 64-bit dex2oat.  installd's
++// DexInv forks a child that calls execvp() (liblogwrap), but the child never
++// reaches GuestExec::execve() - a9exec.log has no dex2oat line - so the skip
++// has to happen before the PATH lookup.  A10VM_SKIP_DEX2OAT is only set for
++// the A9 installer environment (FrameworkSession), so this is a no-op
++// everywhere else.  Exiting 0 makes installd's waitpid see a successful child
++// and stops PackageManagerService from replaying ~74 failed DexInv calls.
++static bool a9vm_skip_dex2oat(const char* name) {
++  const char* enabled = getenv("A10VM_SKIP_DEX2OAT");
++  if (enabled == nullptr || enabled[0] == '\0' || name == nullptr) return false;
++  const char* base = strrchr(name, '/');
++  base = base ? base + 1 : name;
++  return strcmp(base, "dex2oat") == 0 || strcmp(base, "dex2oatd") == 0;
++}
++
++static void a9vm_trace_execvp(const char* name, bool skipped) {
++  const char* state = getenv("A10VM_STATE_ROOT");
++  if (state == nullptr) return;
++  char log[PATH_MAX];
++  size_t used = strlen(state);
++  if (used + 12 >= sizeof(log)) return;
++  memcpy(log, state, used);
++  memcpy(log + used, "/a9exec.log", 12);
++  int fd = static_cast<int>(
++      syscall(__NR_openat, AT_FDCWD, log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600));
++  if (fd < 0) return;
++  char line[PATH_MAX + 16];
++  size_t length = 0;
++  const char* prefix = skipped ? "skip execvp " : "enter execvp ";
++  size_t prefix_length = strlen(prefix);
++  memcpy(line, prefix, prefix_length);
++  length = prefix_length;
++  size_t name_length = strlen(name);
++  if (name_length > PATH_MAX) name_length = PATH_MAX;
++  memcpy(line + length, name, name_length);
++  length += name_length;
++  line[length++] = '\n';
++  syscall(__NR_write, fd, line, length);
++  syscall(__NR_close, fd);
++}
+ 
+ enum ExecVariant { kIsExecL, kIsExecLE, kIsExecLP };
+ 
+@@ -119,6 +162,15 @@
+   if (name == nullptr || *name == '\0') {
+     errno = ENOENT;
+     return -1;
++  }
++
++  // Project A9 dexopt escape hatch: exit 0 before the PATH search, so an
++  // installd child that cannot find a 64-bit dex2oat still reports success.
++  if (getenv("A10VM_SKIP_DEX2OAT") != nullptr) {
++    bool skipped = a9vm_skip_dex2oat(name) ||
++                   a9vm_skip_dex2oat(argv != nullptr ? argv[0] : nullptr);
++    a9vm_trace_execvp(name, skipped);
++    if (skipped) _exit(0);
+   }
+ 
+   // If it's an absolute or relative path name, it's easy.

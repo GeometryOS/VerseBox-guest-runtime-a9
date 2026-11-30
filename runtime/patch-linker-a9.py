@@ -19,9 +19,8 @@ linker.
 """
 
 import pathlib
-import subprocess
-import tarfile
-import tempfile
+
+import a9_patch
 
 RT = pathlib.Path(__file__).resolve().parent
 UP = RT / "upstream" / "bionic" / "linker"
@@ -232,47 +231,23 @@ def main():
             raise SystemExit("patch-linker-a9: %s unchanged" % name)
         (OUT / name).write_text(text, encoding="utf-8")
         print("patched: %s" % (OUT / name))
-def patched_linker_main(original):
-    patch = RT / "linker-direct-exec.patch"
-    original = original.replace(b"\r\n", b"\n")
-    with tempfile.TemporaryDirectory(prefix="a9-linker-patch-") as temporary:
-        work = pathlib.Path(temporary)
-        source = work / "linker_main.cpp"
-        source.write_bytes(original)
-        result = subprocess.run(
-            ["patch", "--batch", "--forward", "--fuzz=0", "-p0", "-i", str(patch)],
-            cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        if result.returncode != 0:
-            raise RuntimeError("linker_main.cpp: " + result.stderr.decode(errors="replace"))
-        text = source.read_text(encoding="utf-8")
-    required = (
-        "load_direct_executable", "getauxval(AT_BASE) == 0",
-        "reinterpret_cast<ElfW(Addr)*>(args.argv)[-1] = args.argc;",
-        "A10VM direct execution requires an absolute path",
-    )
-    missing = [marker for marker in required if marker not in text]
-    if missing:
-        raise RuntimeError("direct execution patch lacks markers: " + ", ".join(missing))
-    return text
+LINKER_MARKERS = (
+    "load_direct_executable", "getauxval(AT_BASE) == 0",
+    "reinterpret_cast<ElfW(Addr)*>(args.argv)[-1] = args.argc;",
+    "A10VM direct execution requires an absolute path",
+)
+
+
+def patched_linker_main(original=None):
+    return a9_patch.apply("linker/linker_main.cpp", "linker-direct-exec.patch", LINKER_MARKERS, original)
 
 
 def patch_linker_main():
-    source = UP / "linker_main.cpp"
-    archive = RT / "downloads" / "bionic-..tar.gz"
-    if archive.is_file():
-        with tarfile.open(archive) as tar:
-            member = tar.extractfile("linker/linker_main.cpp")
-            if member is None:
-                raise SystemExit("patch-linker-a9: pinned archive lacks linker_main.cpp")
-            original = member.read()
-    else:
-        original = source.read_bytes()
     try:
-        text = patched_linker_main(original)
+        text = patched_linker_main()
     except RuntimeError as failure:
         raise SystemExit("patch-linker-a9: " + str(failure))
-    target = OUT / source.name
+    target = OUT / "linker_main.cpp"
     target.write_text(text, encoding="utf-8", newline="\n")
     print("patched: %s" % target)
 

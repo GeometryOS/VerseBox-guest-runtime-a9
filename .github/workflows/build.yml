@@ -121,8 +121,10 @@ jobs:
       - name: Build (image -> rootfs -> runtime -> bridges -> prepared -> ROM)
         run: sh scripts/build.sh
 
-      - name: Verify A9 direct-execution linker patch
-        run: python3 runtime/test_linker_direct_exec.py
+      - name: Verify A9 source patches
+        run: |
+          python3 runtime/test_linker_direct_exec.py
+          python3 runtime/test_libc_exec_skip.py
 
       - name: Verify prepared manifest
         run: |

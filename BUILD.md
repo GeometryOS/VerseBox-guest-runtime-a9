@@ -117,6 +117,7 @@ build-libm.sh          生成 lib/libm.so
 
 ### 3.3 共享 libc/libdl（`build-libc.sh`）
 
+- `exec.cpp` 由 `patch-libc-exec.py` 从固定源码派生：`A10VM_SKIP_DEX2OAT` 生效时在 PATH 查找前 `_exit(0)`，并写 `a9exec.log`；构建只编译 `build/derived/bionic/libc/bionic/exec.cpp`；
 - 源清单由 `select-libc-sources.py` 解析 A9 `bionic/libc/Android.bp` 生成，
   当前 715 个 ARM64 源文件；
 - 版本脚本由 A9 自带的 `genversion-scripts.py` 生成（A9 没有 A10 的

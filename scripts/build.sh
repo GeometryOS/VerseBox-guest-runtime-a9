@@ -62,6 +62,18 @@ if [ ! -s "$linker" ] ||
 fi
 python3 -c 'from pathlib import Path; import sys; data = Path(sys.argv[1]).read_bytes(); sys.exit(None if b"A10VM direct execution requires an absolute path" in data else "A9 linker lacks direct execution; rebuild with runtime/build-linker.sh")' "$linker"
 
+libc=runtime/build/lib/libc.so
+if [ ! -s "$libc" ] ||
+   [ runtime/libc-exec-a9vm.patch -nt "$libc" ] ||
+   [ runtime/a9_patch.py -nt "$libc" ] ||
+   [ runtime/patch-libc-exec.py -nt "$libc" ] ||
+   [ runtime/build-libc.sh -nt "$libc" ] ||
+   [ "$linker" -nt "$libc" ]; then
+    step "libc / libdl"
+    sh runtime/build-libc.sh
+fi
+python3 -c 'from pathlib import Path; import sys; data = Path(sys.argv[1]).read_bytes(); sys.exit(None if b"A10VM_SKIP_DEX2OAT" in data else "A9 libc lacks the dexopt skip; rebuild with runtime/build-libc.sh")' "$libc"
+
 if ! exists bridges/lib/liba9vm-property-client.so; then
     step "property bridge"
     sh bridges/build-property.sh
