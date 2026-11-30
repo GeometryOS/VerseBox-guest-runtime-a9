@@ -19,6 +19,9 @@ linker.
 """
 
 import pathlib
+import subprocess
+import tarfile
+import tempfile
 
 RT = pathlib.Path(__file__).resolve().parent
 UP = RT / "upstream" / "bionic" / "linker"
@@ -229,38 +232,51 @@ def main():
             raise SystemExit("patch-linker-a9: %s unchanged" % name)
         (OUT / name).write_text(text, encoding="utf-8")
         print("patched: %s" % (OUT / name))
+def patched_linker_main(original):
+    patch = RT / "linker-direct-exec.patch"
+    original = original.replace(b"\r\n", b"\n")
+    with tempfile.TemporaryDirectory(prefix="a9-linker-patch-") as temporary:
+        work = pathlib.Path(temporary)
+        source = work / "linker_main.cpp"
+        source.write_bytes(original)
+        result = subprocess.run(
+            ["patch", "--batch", "--forward", "--fuzz=0", "-p0", "-i", str(patch)],
+            cwd=work, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        if result.returncode != 0:
+            raise RuntimeError("linker_main.cpp: " + result.stderr.decode(errors="replace"))
+        text = source.read_text(encoding="utf-8")
+    required = (
+        "load_direct_executable", "getauxval(AT_BASE) == 0",
+        "reinterpret_cast<ElfW(Addr)*>(args.argv)[-1] = args.argc;",
+        "A10VM direct execution requires an absolute path",
+    )
+    missing = [marker for marker in required if marker not in text]
+    if missing:
+        raise RuntimeError("direct execution patch lacks markers: " + ", ".join(missing))
+    return text
+
+
+def patch_linker_main():
+    source = UP / "linker_main.cpp"
+    archive = RT / "downloads" / "bionic-..tar.gz"
+    if archive.is_file():
+        with tarfile.open(archive) as tar:
+            member = tar.extractfile("linker/linker_main.cpp")
+            if member is None:
+                raise SystemExit("patch-linker-a9: pinned archive lacks linker_main.cpp")
+            original = member.read()
+    else:
+        original = source.read_bytes()
+    try:
+        text = patched_linker_main(original)
+    except RuntimeError as failure:
+        raise SystemExit("patch-linker-a9: " + str(failure))
+    target = OUT / source.name
+    target.write_text(text, encoding="utf-8", newline="\n")
+    print("patched: %s" % target)
 
 
 if __name__ == "__main__":
     main()
-# --------------------------------------------------------------------------
-# 4. linker_main.cpp: 关掉 debuggerd（AOSP 9 的 include 是无条件的）
-# --------------------------------------------------------------------------
-#
-# stock AOSP 9 里是 `#ifdef __ANDROID__` + `#include "debuggerd/handler.h"`；
-# 一旦真的把 handler.h 拉进来，还要再链 debuggerd 的实现（--no-undefined 会拦）。
-# 私有 linker 不需要它：A15 的 platform.patch 同样把这段换成 A10VM_DEBUGGERD 并保持关闭。
-# 这里按"看 #ifdef 之后 12 行内是否出现 debuggerd"来关断，不依赖具体空格与顺序。
-def patch_linker_main():
-    src = UP / "linker_main.cpp"
-    dst = OUT / "linker_main.cpp"
-    lines = src.read_text(encoding="utf-8").splitlines(keepends=True)
-    out = []
-    disabled = 0
-    for index, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped in ("#ifdef __ANDROID__", "#ifdef A10VM_DEBUGGERD"):
-            window = "".join(lines[index + 1:index + 13])
-            if "debuggerd" in window:
-                out.append("#if 0  /* debuggerd disabled (A9 private linker) */\n")
-                disabled += 1
-                continue
-        out.append(line)
-    if disabled == 0:
-        raise SystemExit("patch-linker-a9: linker_main.cpp 里找不到 debuggerd 的 #ifdef 锚点")
-    OUT.mkdir(parents=True, exist_ok=True)
-    dst.write_text("".join(out), encoding="utf-8")
-    print("patched: %s (debuggerd blocks disabled: %d)" % (dst, disabled))
-
-
-patch_linker_main()
+    patch_linker_main()

@@ -160,6 +160,20 @@ def write_resident_tar(entries, target):
     return target
 
 
+def verify_a9_direct_exec_linker(entries):
+    """Reject a resident A9 loader that cannot exec the guest ART binary."""
+    linker = next((payload for name, payload in entries if name == "liba9vm-source-linker.so"), None)
+    if linker is None:
+        raise RuntimeError("A9 resident set lacks liba9vm-source-linker.so")
+    if len(linker) < 20 or linker[:7] != b"\x7fELF\x02\x01\x01" or linker[18:20] != b"\xb7\x00":
+        raise RuntimeError("A9 source linker is not a little-endian AArch64 ELF")
+    if b"A10VM direct execution requires an absolute path" not in linker:
+        raise RuntimeError(
+            "A9 source linker lacks direct execution; build it from runtime/linker-direct-exec.patch"
+        )
+    return True
+
+
 def build_apk_artifacts(zip_path, out_dir=None, resident_path=None, log=print, pack_seconds=None):
     """产出占位包、resident tar 与自动审计意图。"""
     started = time.time()
@@ -187,6 +201,8 @@ def build_apk_artifacts(zip_path, out_dir=None, resident_path=None, log=print, p
     resident_names = read_resident(resident_path or os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "resident-native.txt"))
     entries = collect_resident(zip_path, resident_names)
+    if rom_id == "android9":
+        verify_a9_direct_exec_linker(entries)
     tar_path = os.path.join(out_dir, "apk-resident-libs-%s-%s.tar" % (rom_id, rom_version))
     if entries:
         write_resident_tar(entries, tar_path)

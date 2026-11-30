@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from apk_artifacts import build_apk_artifacts
+from apk_artifacts import build_apk_artifacts, verify_a9_direct_exec_linker
 
 
 spec = importlib.util.spec_from_file_location("pack_rom", Path(__file__).with_name("pack-rom.py"))
@@ -73,6 +73,25 @@ class ApkArtifactsTest(unittest.TestCase):
         resident = root / "resident-native.txt"
         resident.write_text("linker64\n", encoding="utf-8")
         return rom, resident
+
+    @staticmethod
+    def a9_elf(payload: bytes) -> bytes:
+        header = bytearray(20)
+        header[:7] = b"\x7fELF\x02\x01\x01"
+        header[18:20] = b"\xb7\x00"
+        return bytes(header) + payload
+
+    def test_a9_resident_gate_rejects_missing_and_pre_direct_exec_linkers(self):
+        with self.assertRaisesRegex(RuntimeError, "lacks liba9vm-source-linker"):
+            verify_a9_direct_exec_linker([])
+        name = "liba9vm-source-linker.so"
+        with self.assertRaisesRegex(RuntimeError, "AArch64 ELF"):
+            verify_a9_direct_exec_linker([(name, b"A10VM direct execution requires an absolute path")])
+        with self.assertRaisesRegex(RuntimeError, "lacks direct execution"):
+            verify_a9_direct_exec_linker([(name, self.a9_elf(b"CANNOT LINK EXECUTABLE"))])
+        verify_a9_direct_exec_linker([
+            (name, self.a9_elf(b"A10VM direct execution requires an absolute path")),
+        ])
 
     def test_audit_records_rom_artifact_hashes(self):
         with tempfile.TemporaryDirectory() as temporary:

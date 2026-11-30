@@ -51,6 +51,17 @@ if ! exists runtime/build/lib/libc.so; then
     sh runtime/build-libm.sh
 fi
 
+linker=runtime/build/bin/source-linker64
+if [ ! -s "$linker" ] ||
+   [ runtime/linker-direct-exec.patch -nt "$linker" ] ||
+   [ runtime/patch-linker-a9.py -nt "$linker" ] ||
+   [ runtime/build-linker.sh -nt "$linker" ] ||
+   [ runtime/build/lib/liba9vm-bootstrap.a -nt "$linker" ]; then
+    step "linker"
+    sh runtime/build-linker.sh
+fi
+python3 -c 'from pathlib import Path; import sys; data = Path(sys.argv[1]).read_bytes(); sys.exit(None if b"A10VM direct execution requires an absolute path" in data else "A9 linker lacks direct execution; rebuild with runtime/build-linker.sh")' "$linker"
+
 if ! exists bridges/lib/liba9vm-property-client.so; then
     step "property bridge"
     sh bridges/build-property.sh

@@ -107,7 +107,8 @@ build-libm.sh          生成 lib/libm.so
 
 - A9 原版 linker 只在被内核作为 PT_INTERP 加载时工作；
   `linker64 /absolute/program` 会打印“helper program”后退出；
-- 已移植 A10 的 `load_executable()`：
+- `patch-linker-a9.py` 使用 GNU `patch` 将 `linker-direct-exec.patch` 应用到固定 AOSP 源码，并生成 `build/derived/bionic/linker/linker_main.cpp`。构建只从该生成文件编译直执行入口。
+- A9 直执行入口的行为：
   - `AT_ENTRY == _start` 时读取 `argv[1]`；
   - 打开绝对路径 ELF，`ElfReader::Read/Load`；
   - 自行建立 `soinfo`、`base`、`load_bias`、`entry_point`；

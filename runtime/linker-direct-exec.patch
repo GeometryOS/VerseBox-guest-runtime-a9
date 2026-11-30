@@ -1,0 +1,273 @@
+--- linker_main.cpp
++++ linker_main.cpp
+@@ -41,11 +41,15 @@
+ 
+ #include "android-base/strings.h"
+ #include "android-base/stringprintf.h"
+-#ifdef __ANDROID__
++#ifdef A10VM_DEBUGGERD
+ #include "debuggerd/handler.h"
+ #endif
+ 
+ #include <async_safe/log.h>
++
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
+ 
+ #include <vector>
+ 
+@@ -214,6 +218,72 @@
+ static char kLinkerPath[] = "/system/bin/linker";
+ #endif
+ 
++struct ExecutableInfo {
++  std::string path;
++  struct stat file_stat;
++  const ElfW(Phdr)* phdr;
++  size_t phdr_count;
++  ElfW(Addr) entry_point;
++};
++
++static ExecutableInfo get_loaded_executable_info() {
++  ExecutableInfo result = {};
++  if (TEMP_FAILURE_RETRY(stat("/proc/self/exe", &result.file_stat)) != 0) {
++    async_safe_fatal("unable to stat \"/proc/self/exe\": %s", strerror(errno));
++  }
++  result.path = get_executable_path();
++  result.phdr = reinterpret_cast<const ElfW(Phdr)*>(getauxval(AT_PHDR));
++  result.phdr_count = getauxval(AT_PHNUM);
++  result.entry_point = getauxval(AT_ENTRY);
++  return result;
++}
++
++// Direct execution (`linker64 /absolute/program args...`) is not part of the
++// Android 9 linker. The A9 runtime needs it because every guest process is
++// launched through the private, source-built loader.
++static ExecutableInfo load_direct_executable(const char* path) {
++  ExecutableInfo result = {};
++  if (path[0] != '/') {
++    async_safe_fatal("A10VM direct execution requires an absolute path: \"%s\"", path);
++  }
++  int fd = TEMP_FAILURE_RETRY(open(path, O_RDONLY | O_CLOEXEC));
++  if (fd == -1) {
++    async_safe_fatal("A10VM unable to open executable \"%s\": %s", path, strerror(errno));
++  }
++  if (TEMP_FAILURE_RETRY(fstat(fd, &result.file_stat)) == -1) {
++    async_safe_fatal("A10VM unable to stat executable \"%s\": %s", path, strerror(errno));
++  }
++  result.path = path;
++  ElfW(Ehdr) header;
++  if (pread(fd, &header, sizeof(header), 0) != static_cast<ssize_t>(sizeof(header))) {
++    async_safe_fatal("A10VM unable to read ELF header \"%s\"", path);
++  }
++  ElfReader elf_reader;
++  if (!elf_reader.Read(path, fd, 0, result.file_stat.st_size)) {
++    async_safe_fatal("A10VM unable to read executable \"%s\": %s", path, linker_get_error_buffer());
++  }
++  if (!elf_reader.Load(nullptr)) {
++    async_safe_fatal("A10VM unable to load executable \"%s\": %s", path, linker_get_error_buffer());
++  }
++  close(fd);
++  result.phdr = elf_reader.loaded_phdr();
++  result.phdr_count = elf_reader.phdr_count();
++  result.entry_point = header.e_entry + elf_reader.load_bias();
++  return result;
++}
++
++static void get_exec_base_from_phdr(const ElfW(Phdr)* phdr_table, size_t phdr_count,
++                                    ElfW(Addr)* base, ElfW(Addr)* load_bias) {
++  for (size_t i = 0; i < phdr_count; ++i) {
++    if (phdr_table[i].p_type == PT_PHDR) {
++      *load_bias = reinterpret_cast<ElfW(Addr)>(phdr_table) - phdr_table[i].p_vaddr;
++      *base = reinterpret_cast<ElfW(Addr)>(phdr_table) - phdr_table[i].p_offset;
++      return;
++    }
++  }
++  async_safe_fatal("Could not find a PHDR: broken executable?");
++}
++
+ static void __linker_cannot_link(const char* argv0) {
+   async_safe_format_fd(STDERR_FILENO,
+                        "CANNOT LINK EXECUTABLE \"%s\": %s\n",
+@@ -248,7 +318,7 @@
+   __system_properties_init(); // may use 'environ'
+ 
+   // Register the debuggerd signal handler.
+-#ifdef __ANDROID__
++#ifdef A10VM_DEBUGGERD
+   debuggerd_callbacks_t callbacks = {
+     .get_abort_message = []() {
+       return g_abort_message;
+@@ -289,16 +359,35 @@
+ 
+   add_vdso(args);
+ 
+-  struct stat file_stat;
+-  // Stat "/proc/self/exe" instead of executable_path because
+-  // the executable could be unlinked by this point and it should
+-  // not cause a crash (see http://b/31084669)
+-  if (TEMP_FAILURE_RETRY(stat("/proc/self/exe", &file_stat)) != 0) {
+-    async_safe_fatal("unable to stat \"/proc/self/exe\": %s", strerror(errno));
+-  }
+-
+-  const char* executable_path = get_executable_path();
+-  soinfo* si = soinfo_alloc(&g_default_namespace, executable_path, &file_stat, 0, RTLD_GLOBAL);
++  const char* exe_to_load = nullptr;
++  const bool direct_execution =
++      getauxval(AT_ENTRY) == reinterpret_cast<uintptr_t>(&_start);
++  if (direct_execution) {
++    if (args.argc <= 1 || args.argv[1][0] != '/') {
++      async_safe_format_fd(STDOUT_FILENO, "Usage: %s /absolute/program [arguments...]\n",
++                           args.argv[0]);
++      exit(EXIT_FAILURE);
++    }
++    exe_to_load = args.argv[1];
++    // A9's libc_init_dynamic reads argc/argv straight from the kernel stack
++    // (KernelArgumentBlock), not from linker globals. A10 can hide the loader
++    // by moving only its own args; here the guest's _start would still see
++    // [linker, program, ...]. Shift the vector inside the stack itself so the
++    // program sees [program, arguments...], exactly like its own execve.
++    int old_argc = args.argc;
++    for (int i = 1; i < old_argc; ++i) args.argv[i - 1] = args.argv[i];
++    args.argv[old_argc - 1] = nullptr;
++    args.argc = old_argc - 1;
++    reinterpret_cast<ElfW(Addr)*>(args.argv)[-1] = args.argc;
++    g_argc = args.argc;
++    g_argv = args.argv;
++  }
++
++  ExecutableInfo executable =
++      direct_execution ? load_direct_executable(exe_to_load) : get_loaded_executable_info();
++  const char* executable_path = executable.path.c_str();
++  soinfo* si = soinfo_alloc(&g_default_namespace, executable_path,
++                            &executable.file_stat, 0, RTLD_GLOBAL);
+ 
+   // Bootstrap the link map, the main exe always needs to be first.
+   si->set_main_executable();
+@@ -312,22 +401,24 @@
+   insert_link_map_into_debug_map(map);
+   insert_link_map_into_debug_map(&linker_link_map);
+ 
+-  // Extract information passed from the kernel.
+-  si->phdr = reinterpret_cast<ElfW(Phdr)*>(args.getauxval(AT_PHDR));
+-  si->phnum = args.getauxval(AT_PHNUM);
+-
+-  /* Compute the value of si->base. We can't rely on the fact that
+-   * the first entry is the PHDR because this will not be true
+-   * for certain executables (e.g. some in the NDK unit test suite)
+-   */
++  si->phdr = const_cast<ElfW(Phdr)*>(executable.phdr);
++  si->phnum = executable.phdr_count;
+   si->base = 0;
+   si->size = phdr_table_get_load_size(si->phdr, si->phnum);
+   si->load_bias = 0;
+-  for (size_t i = 0; i < si->phnum; ++i) {
+-    if (si->phdr[i].p_type == PT_PHDR) {
+-      si->load_bias = reinterpret_cast<ElfW(Addr)>(si->phdr) - si->phdr[i].p_vaddr;
+-      si->base = reinterpret_cast<ElfW(Addr)>(si->phdr) - si->phdr[i].p_offset;
+-      break;
++  if (direct_execution) {
++    get_exec_base_from_phdr(si->phdr, si->phnum, &si->base, &si->load_bias);
++  } else {
++    /* Compute the value of si->base. We can't rely on the fact that
++     * the first entry is the PHDR because this will not be true
++     * for certain executables (e.g. some in the NDK unit test suite)
++     */
++    for (size_t i = 0; i < si->phnum; ++i) {
++      if (si->phdr[i].p_type == PT_PHDR) {
++        si->load_bias = reinterpret_cast<ElfW(Addr)>(si->phdr) - si->phdr[i].p_vaddr;
++        si->base = reinterpret_cast<ElfW(Addr)>(si->phdr) - si->phdr[i].p_offset;
++        break;
++      }
+     }
+   }
+ 
+@@ -465,7 +556,7 @@
+   fflush(stdout);
+ #endif
+ 
+-  ElfW(Addr) entry = args.getauxval(AT_ENTRY);
++  ElfW(Addr) entry = executable.entry_point;
+   TRACE("[ Ready to execute \"%s\" @ %p ]", si->get_realpath(), reinterpret_cast<void*>(entry));
+   return entry;
+ }
+@@ -514,6 +605,23 @@
+   static uintptr_t linktime_addr = reinterpret_cast<uintptr_t>(&linktime_addr);
+   ElfW(Addr) linker_addr = reinterpret_cast<uintptr_t>(&linktime_addr) - linktime_addr;
+ 
++  // When the linker is executed directly there is no PT_INTERP, AT_BASE is 0,
++  // and on this toolchain the link-time anchor above can already be relocated
++  // by the time __linker_init runs (it then yields a bogus base and e_phnum 0).
++  // AT_PHDR always points at our own program headers, and PT_PHDR's p_vaddr is
++  // the link-time address of that same array, so the difference is the bias.
++  if (args.getauxval(AT_BASE) == 0) {
++    auto* at_phdr = reinterpret_cast<ElfW(Phdr)*>(args.getauxval(AT_PHDR));
++    if (at_phdr != nullptr) {
++      for (size_t i = 0; i < 16; ++i) {
++        if (at_phdr[i].p_type == PT_PHDR) {
++          linker_addr = reinterpret_cast<uintptr_t>(at_phdr) - at_phdr[i].p_vaddr;
++          break;
++        }
++      }
++    }
++  }
++
+ #if defined(__clang_analyzer__)
+   // The analyzer assumes that linker_addr will always be null. Make it an
+   // unknown value so we don't have to mark N places with NOLINTs.
+@@ -538,7 +646,14 @@
+   linker_so.set_linker_flag();
+ 
+   // Prelink the linker so we can access linker globals.
+-  if (!linker_so.prelink_image()) __linker_cannot_link(args.argv[0]);
++  if (!linker_so.prelink_image()) {
++    async_safe_format_fd(STDERR_FILENO,
++                         "A9VM linker self-prelink failed: base=%p phnum=%u err=%s\n",
++                         reinterpret_cast<void*>(linker_so.base),
++                         static_cast<unsigned>(linker_so.phnum),
++                         linker_get_error_buffer());
++    __linker_cannot_link(args.argv[0]);
++  }
+ 
+   // This might not be obvious... The reasons why we pass g_empty_list
+   // in place of local_group here are (1) we do not really need it, because
+@@ -546,7 +661,14 @@
+   // itself without having to look into local_group and (2) allocators
+   // are not yet initialized, and therefore we cannot use linked_list.push_*
+   // functions at this point.
+-  if (!linker_so.link_image(g_empty_list, g_empty_list, nullptr)) __linker_cannot_link(args.argv[0]);
++  if (!linker_so.link_image(g_empty_list, g_empty_list, nullptr)) {
++    async_safe_format_fd(STDERR_FILENO,
++                         "A9VM linker self-link_image failed: base=%p phnum=%u err=%s\n",
++                         reinterpret_cast<void*>(linker_so.base),
++                         static_cast<unsigned>(linker_so.phnum),
++                         linker_get_error_buffer());
++    __linker_cannot_link(args.argv[0]);
++  }
+ 
+ #if defined(__i386__)
+   // On x86, we can't make system calls before this point.
+@@ -575,18 +697,10 @@
+   // Initialize the linker's own global variables
+   linker_so.call_constructors();
+ 
+-  // If the linker is not acting as PT_INTERP entry_point is equal to
+-  // _start. Which means that the linker is running as an executable and
+-  // already linked by PT_INTERP.
+-  //
+-  // This happens when user tries to run 'adb shell /system/bin/linker'
+-  // see also https://code.google.com/p/android/issues/detail?id=63174
+-  if (reinterpret_cast<ElfW(Addr)>(&_start) == entry_point) {
+-    async_safe_format_fd(STDOUT_FILENO,
+-                     "This is %s, the helper program for dynamic executables.\n",
+-                     args.argv[0]);
+-    exit(0);
+-  }
++  // When the linker is not acting as PT_INTERP, entry_point equals _start.
++  // The A9 profile handles that case inside __linker_init_post_relocation by
++  // loading the requested absolute executable itself.
++  (void) entry_point;
+ 
+   init_linker_info_for_gdb(linker_addr, kLinkerPath);
+ 

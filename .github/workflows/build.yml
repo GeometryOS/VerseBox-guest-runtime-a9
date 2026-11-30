@@ -84,8 +84,8 @@ jobs:
           test -x "${NDK_BIN}/llvm-ar"
           echo "${NDK_BIN}" >> "${GITHUB_PATH}"
 
-      - name: Install patchelf
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends patchelf
+      - name: Install native build tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends patchelf patch
 
       # Three cache layers, keyed only by what affects that layer.
       - name: Cache image tarball
@@ -112,7 +112,7 @@ jobs:
             bridges/bin
             bridges/obj
             bridges/graphics
-          key: a9-native-${{ runner.os }}-${{ hashFiles('runtime/*.sh', 'runtime/*.py', 'runtime/fetch-a9-sources.sh', 'bridges/**', 'vendor/**') }}
+          key: a9-native-${{ runner.os }}-${{ hashFiles('runtime/*.sh', 'runtime/*.py', 'runtime/*.patch', 'runtime/lists/**', 'bridges/**', 'vendor/**') }}
 
       # Order: image -> rootfs -> runtime -> bridges -> prepared -> ROM package -> (APK only if app exists).
       - name: Test ROM packaging contract
@@ -120,6 +120,9 @@ jobs:
 
       - name: Build (image -> rootfs -> runtime -> bridges -> prepared -> ROM)
         run: sh scripts/build.sh
+
+      - name: Verify A9 direct-execution linker patch
+        run: python3 runtime/test_linker_direct_exec.py
 
       - name: Verify prepared manifest
         run: |
@@ -132,6 +135,11 @@ jobs:
           files = m["files"]
           assert len(files) > 100, "too few native files: %d" % len(files)
           by_logical = {entry.get("logical"): entry for entry in files}
+          linker = by_logical.get("ld-android.so")
+          assert linker, "missing A9 source linker in prepared manifest"
+          linker_path = pathlib.Path("prepared/jniLibs/arm64-v8a") / linker["name"]
+          assert b"A10VM direct execution requires an absolute path" in linker_path.read_bytes(), \
+              "prepared A9 resident linker lacks direct-execution support"
           preloads = m.get("extraPreloads", [])
           assert preloads and all(name in by_logical for name in preloads), "unresolved extraPreloads: %r" % preloads
           profile = m.get("runtimeProfile", {})
