@@ -239,7 +239,10 @@ LINKER_MARKERS = (
 
 
 def patched_linker_main(original=None):
-    return a9_patch.apply("linker/linker_main.cpp", "linker-direct-exec.patch", LINKER_MARKERS, original)
+    return a9_patch.apply(
+        "linker/linker_main.cpp", "linker-direct-exec.patch", LINKER_MARKERS, original,
+        tree_relative="bionic/linker/linker_main.cpp",
+    )
 
 
 def patch_linker_main():

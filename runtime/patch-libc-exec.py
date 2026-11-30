@@ -10,7 +10,10 @@ MARKERS = ("A10VM_SKIP_DEX2OAT", "a9vm_skip_dex2oat", "a9vm_trace_execvp", "skip
 
 
 def main():
-    text = a9_patch.apply("libc/bionic/exec.cpp", "libc-exec-a9vm.patch", MARKERS)
+    text = a9_patch.apply(
+        "libc/bionic/exec.cpp", "libc-exec-a9vm.patch", MARKERS,
+        tree_relative="bionic/libc/bionic/exec.cpp",
+    )
     OUT.mkdir(parents=True, exist_ok=True)
     target = OUT / "exec.cpp"
     target.write_text(text, encoding="utf-8", newline="\n")

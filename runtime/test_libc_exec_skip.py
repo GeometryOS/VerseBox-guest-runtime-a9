@@ -12,7 +12,10 @@ MARKERS = ("A10VM_SKIP_DEX2OAT", "a9vm_skip_dex2oat", "a9vm_trace_execvp", "_exi
 
 
 def main():
-    text = PATCH.apply("libc/bionic/exec.cpp", "libc-exec-a9vm.patch", MARKERS)
+    text = PATCH.apply(
+        "libc/bionic/exec.cpp", "libc-exec-a9vm.patch", MARKERS,
+        tree_relative="bionic/libc/bionic/exec.cpp",
+    )
     skip = text.index("A10VM_SKIP_DEX2OAT")
     lookup = text.index("// Get the path we're searching.")
     if skip > lookup:
