@@ -108,5 +108,60 @@
         "sha256": "bfe42cf35586761f438af606d6c30a2ff7285e3da7914a9c3dc6fe10c7852853"
       }
     ]
+  },
+  {
+    "version": "v1.0.3",
+    "title": "VerseBox A9 v1.0.3",
+    "romVersion": "1.0.3",
+    "romKey": "android9@1.0.3",
+    "minAppVersionCode": 105,
+    "packSeconds": 34.8,
+    "files": [
+      {
+        "name": "versebox-android9-1.0.3.zip",
+        "bytes": 493421870,
+        "sha256": "0bcd76c3a2d3b8f744c3efdc5b359a4fee497bc4fbe5d1111a427f8c80c0324b"
+      },
+      {
+        "name": "versebox-android9-1.0.3-min.zip",
+        "bytes": 716,
+        "sha256": "070998e4b6d11193365732b2c35013d35c40ad8595c92450a324b7b92f62f9eb"
+      },
+      {
+        "name": "apk-resident-libs-android9-1.0.3.tar",
+        "bytes": 860160,
+        "sha256": "3fc4ce53ee26a8de7994f9da89324e2023a44e89aa571545bd65a7ae9a7aa8ec"
+      }
+    ],
+    "commit": "25b0faa5d5588f0ec20cfaee5c4a7a36f5119482",
+    "runUrl": "https://github.com/GeometryOS/VerseBox-guest-runtime-a9/actions/runs/46413642884",
+    "publishedAt": "2026-11-30T12:02:15.911Z",
+    "assets": [
+      {
+        "name": "a9-runtime-v1.0.3.tar.gz",
+        "bytes": 493208439,
+        "sha256": "51e703681a17142c100129607c8c9928464ee1b9fa38f061bfee051fe9147285"
+      },
+      {
+        "name": "dist/android9@1.0.3/apk-resident-libs-android9-1.0.3.tar",
+        "bytes": 860160,
+        "sha256": "3fc4ce53ee26a8de7994f9da89324e2023a44e89aa571545bd65a7ae9a7aa8ec"
+      },
+      {
+        "name": "dist/android9@1.0.3/pack-audit-intent.json",
+        "bytes": 654,
+        "sha256": "b00031c2ad761e68b9ce42526e736c143c930c6170727beb1fcca7acac21ce92"
+      },
+      {
+        "name": "dist/android9@1.0.3/versebox-android9-1.0.3-min.zip",
+        "bytes": 716,
+        "sha256": "070998e4b6d11193365732b2c35013d35c40ad8595c92450a324b7b92f62f9eb"
+      },
+      {
+        "name": "dist/android9@1.0.3/versebox-android9-1.0.3.zip",
+        "bytes": 493421870,
+        "sha256": "0bcd76c3a2d3b8f744c3efdc5b359a4fee497bc4fbe5d1111a427f8c80c0324b"
+      }
+    ]
   }
 ]
